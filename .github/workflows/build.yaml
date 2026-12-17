@@ -1,0 +1,69 @@
+name: Single-page Site Build
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image
+        run: |
+          IMAGE_TAG="my-single-page:${GITHUB_SHA}"
+
+          docker build -t "$IMAGE_TAG" .
+
+          docker image inspect "$IMAGE_TAG"
+
+      - name: Notify Release Portal
+        env:
+          PORTAL_WEBHOOK_SECRET: ${{ secrets.PORTAL_WEBHOOK_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import hmac
+          import hashlib
+          import urllib.request
+
+          secret = os.environ["PORTAL_WEBHOOK_SECRET"]
+
+          payload = {
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "branch": os.environ["GITHUB_REF_NAME"],
+              "commit_sha": os.environ["GITHUB_SHA"],
+              "image_tag": "my-single-page:" + os.environ["GITHUB_SHA"]
+          }
+
+          body = json.dumps(payload, separators=(",", ":")).encode()
+
+          signature = hmac.new(
+              secret.encode(),
+              body,
+              hashlib.sha256
+          ).hexdigest()
+
+          req = urllib.request.Request(
+              "http://127.0.0.1:5000/webhook/github",
+              data=body,
+              headers={
+                  "Content-Type": "application/json",
+                  "X-Portal-Signature": "sha256=" + signature
+              },
+              method="POST"
+          )
+
+          with urllib.request.urlopen(req, timeout=15) as response:
+              print(response.status)
+              print(response.read().decode())
+          PY
