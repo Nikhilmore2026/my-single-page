@@ -1,3 +1,4 @@
+
 name: Single-page Site Build
 
 on:
@@ -10,23 +11,51 @@ permissions:
 
 jobs:
   build:
+    name: Build and Notify Release Portal
     runs-on: self-hosted
 
     steps:
+      # -----------------------------------
+      # 1. Checkout source code
+      # -----------------------------------
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      # -----------------------------------
+      # 2. Verify branch
+      # -----------------------------------
+      - name: Verify Main Branch
+        run: |
+          if [ "$GITHUB_REF_NAME" != "main" ]; then
+            echo "Only main branch builds are allowed."
+            exit 1
+          fi
+
+          echo "Branch: $GITHUB_REF_NAME"
+          echo "Commit: $GITHUB_SHA"
+
+      # -----------------------------------
+      # 3. Build Docker image
+      # -----------------------------------
       - name: Build Docker Image
         run: |
           IMAGE_TAG="my-single-page:${GITHUB_SHA}"
+
+          echo "Building image: $IMAGE_TAG"
 
           docker build -t "$IMAGE_TAG" .
 
           docker image inspect "$IMAGE_TAG"
 
+          echo "Docker image built successfully."
+
+      # -----------------------------------
+      # 4. Notify Release Approval Portal
+      # -----------------------------------
       - name: Notify Release Portal
         env:
           PORTAL_WEBHOOK_SECRET: ${{ secrets.PORTAL_WEBHOOK_SECRET }}
+
         run: |
           python3 - <<'PY'
           import os
@@ -34,9 +63,26 @@ jobs:
           import hmac
           import hashlib
           import urllib.request
+          import urllib.error
 
-          secret = os.environ["PORTAL_WEBHOOK_SECRET"]
+          # --------------------------------
+          # Read webhook secret
+          # --------------------------------
+          secret = os.environ.get("PORTAL_WEBHOOK_SECRET", "")
 
+          if not secret:
+              raise SystemExit("ERROR: PORTAL_WEBHOOK_SECRET is missing")
+
+          print("GitHub webhook secret is configured.")
+          print("Secret length:", len(secret))
+          print(
+              "Secret fingerprint:",
+              hashlib.sha256(secret.encode()).hexdigest()[:16]
+          )
+
+          # --------------------------------
+          # Build payload
+          # --------------------------------
           payload = {
               "repository": os.environ["GITHUB_REPOSITORY"],
               "run_id": os.environ["GITHUB_RUN_ID"],
@@ -45,14 +91,30 @@ jobs:
               "image_tag": "my-single-page:" + os.environ["GITHUB_SHA"]
           }
 
-          body = json.dumps(payload, separators=(",", ":")).encode()
+          body = json.dumps(
+              payload,
+              separators=(",", ":")
+          ).encode("utf-8")
 
+          print("Repository:", payload["repository"])
+          print("Branch:", payload["branch"])
+          print("Run ID:", payload["run_id"])
+          print("Image tag:", payload["image_tag"])
+
+          # --------------------------------
+          # Generate HMAC SHA256 signature
+          # --------------------------------
           signature = hmac.new(
-              secret.encode(),
+              secret.encode("utf-8"),
               body,
               hashlib.sha256
           ).hexdigest()
 
+          print("Webhook signature generated.")
+
+          # --------------------------------
+          # Send request to Flask portal
+          # --------------------------------
           req = urllib.request.Request(
               "http://127.0.0.1:5000/webhook/github",
               data=body,
@@ -63,7 +125,30 @@ jobs:
               method="POST"
           )
 
-          with urllib.request.urlopen(req, timeout=15) as response:
-              print(response.status)
-              print(response.read().decode())
+          try:
+              with urllib.request.urlopen(req, timeout=15) as response:
+
+                  response_body = response.read().decode("utf-8")
+
+                  print("Portal HTTP status:", response.status)
+                  print("Portal response:", response_body)
+
+                  if response.status not in (200, 201):
+                      raise SystemExit("Portal notification failed")
+
+          except urllib.error.HTTPError as error:
+
+              print("Portal HTTP error:", error.code)
+              print("Portal response:", error.read().decode("utf-8"))
+
+              raise SystemExit("Portal rejected webhook notification")
+
+          except urllib.error.URLError as error:
+
+              print("Portal connection failed:", error.reason)
+
+              raise SystemExit("Cannot connect to Flask portal")
+
+          print("Release portal notification successful.")
+
           PY
