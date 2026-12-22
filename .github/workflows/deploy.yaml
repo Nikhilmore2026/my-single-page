@@ -51,6 +51,7 @@ jobs:
           echo "Input validation successful."
 
       - name: Verify OTP with Flask Portal
+        id: verify_otp
         env:
           RELEASE_ID: ${{ inputs.release_id }}
           IMAGE_TAG: ${{ inputs.image_tag }}
@@ -134,7 +135,45 @@ jobs:
           docker ps --filter name=local-web
           curl --fail http://127.0.0.1:8080/
 
+      - name: Update Flask Portal Deployment Status
+        if: always() && steps.verify_otp.outcome == 'success'
+        env:
+          RELEASE_ID: ${{ inputs.release_id }}
+          DEPLOYMENT_API_SECRET: ${{ secrets.DEPLOYMENT_API_SECRET }}
+          JOB_STATUS: ${{ job.status }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+          PORTAL_API_URL: http://127.0.0.1:5000/api/releases/deployment-result
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
 
+          result = "success" if os.environ["JOB_STATUS"] == "success" else "failure"
+
+          payload = {
+              "release_id": os.environ["RELEASE_ID"],
+              "result": result,
+              "workflow_run_id": os.environ["WORKFLOW_RUN_ID"]
+          }
+
+          request = urllib.request.Request(
+              os.environ["PORTAL_API_URL"],
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "X-Deployment-Secret": os.environ["DEPLOYMENT_API_SECRET"]
+              },
+              method="POST"
+          )
+
+          with urllib.request.urlopen(request, timeout=20) as response:
+              data = json.loads(response.read().decode())
+              print(data)
+
+              if response.status != 200 or not data.get("success"):
+                  raise SystemExit("Portal status update failed.")
+          PY
 
 
 # name: Single-page Site Deployment
